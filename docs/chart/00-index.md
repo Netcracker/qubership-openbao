@@ -58,7 +58,7 @@ the upstream chart.
 
 | Document | Contents |
 |----------|----------|
-| [09-deployment-modes.md](09-deployment-modes.md) | Dev, Standalone, HA with Raft, HA with external storage (PostgreSQL), External; comparison and migration between modes |
+| [09-deployment-modes.md](09-deployment-modes.md) | Dev, Standalone, HA with Raft (including the [Multi-AZ profile](09-deployment-modes.md#48-multi-az)), HA with external storage (PostgreSQL), External; comparison and migration between modes |
 
 ### Level 4: Advanced topics
 

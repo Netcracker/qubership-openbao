@@ -120,6 +120,94 @@ examples_dir() {
   [ "${addr}" = "https://openbao-active.openbao.svc:8200" ]
 }
 
+@test "examples/ha-raft: zone spread is only a preference (usable in one zone)" {
+  cd `chart_dir`
+  local tsc=$(helm template openbao . $(api_versions) -f $(examples_dir)/ha-raft.yaml \
+      --show-only templates/server-statefulset.yaml |
+      yq -r '.spec.template.spec.topologySpreadConstraints')
+  [ "$(echo "$tsc" | yq -r 'length')" = "1" ]
+  [ "$(echo "$tsc" | yq -r '.[0].topologyKey')" = "topology.kubernetes.io/zone" ]
+  [ "$(echo "$tsc" | yq -r '.[0].whenUnsatisfiable')" = "ScheduleAnyway" ]
+}
+
+#--------------------------------------------------------------------
+# multi-az overlay
+
+multi_az_spec() {
+  helm template openbao . -n openbao $(api_versions) \
+      -f $(examples_dir)/ha-raft.yaml -f $(examples_dir)/overlays/multi-az.yaml "$@" \
+      --show-only templates/server-statefulset.yaml | yq -r '.spec.template.spec'
+}
+
+@test "examples/ha-raft + multi-az: strict one-voter-per-zone spread" {
+  cd `chart_dir`
+  local spec=$(multi_az_spec)
+  # The overlay replaces the ScheduleAnyway constraint instead of adding to it.
+  [ "$(echo "$spec" | yq -r '.topologySpreadConstraints | length')" = "1" ]
+  local tsc=$(echo "$spec" | yq -r '.topologySpreadConstraints[0]')
+  [ "$(echo "$tsc" | yq -r '.topologyKey')" = "topology.kubernetes.io/zone" ]
+  [ "$(echo "$tsc" | yq -r '.whenUnsatisfiable')" = "DoNotSchedule" ]
+  [ "$(echo "$tsc" | yq -r '.maxSkew')" = "1" ]
+  [ "$(echo "$tsc" | yq -r '.minDomains')" = "3" ]
+  [ "$(echo "$tsc" | yq -r '.nodeAffinityPolicy')" = "Honor" ]
+  [ "$(echo "$tsc" | yq -r '.nodeTaintsPolicy')" = "Honor" ]
+  # The selector must match the server pods of this release.
+  [ "$(echo "$tsc" | yq -r '.labelSelector.matchLabels["app.kubernetes.io/name"]')" = "openbao" ]
+  [ "$(echo "$tsc" | yq -r '.labelSelector.matchLabels["app.kubernetes.io/instance"]')" = "openbao" ]
+  [ "$(echo "$tsc" | yq -r '.labelSelector.matchLabels.component')" = "server" ]
+}
+
+@test "examples/ha-raft + multi-az: selector matches the pod template labels" {
+  cd `chart_dir`
+  local sts=$(helm template openbao . -n openbao $(api_versions) \
+      -f $(examples_dir)/ha-raft.yaml -f $(examples_dir)/overlays/multi-az.yaml \
+      --show-only templates/server-statefulset.yaml)
+  local labels=$(echo "$sts" | yq -r '.spec.template.metadata.labels')
+  local sel=$(echo "$sts" | yq -r '.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels')
+  for k in app.kubernetes.io/name app.kubernetes.io/instance component; do
+    [ "$(echo "$labels" | yq -r ".[\"$k\"]")" = "$(echo "$sel" | yq -r ".[\"$k\"]")" ]
+  done
+}
+
+@test "examples/ha-raft + multi-az: per-host anti-affinity is kept" {
+  cd `chart_dir`
+  local aa=$(multi_az_spec | yq -r '.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution')
+  [ "$(echo "$aa" | yq -r 'length')" = "1" ]
+  [ "$(echo "$aa" | yq -r '.[0].topologyKey')" = "kubernetes.io/hostname" ]
+}
+
+@test "examples/ha-raft + multi-az: 3 voters, PDB allows one disruption" {
+  cd `chart_dir`
+  local out=$(helm template openbao . -n openbao $(api_versions) \
+      -f $(examples_dir)/ha-raft.yaml -f $(examples_dir)/overlays/multi-az.yaml)
+  [ "$(echo "$out" | yq -r 'select(.kind=="StatefulSet") | .spec.replicas')" = "3" ]
+  [ "$(echo "$out" | yq -r 'select(.kind=="PodDisruptionBudget") | .spec.maxUnavailable')" = "1" ]
+  local cm=$(echo "$out" | yq -r 'select(.kind=="ConfigMap" and .metadata.name=="openbao-config") | .data["extraconfig-from-values.hcl"]')
+  [ "$(echo "$cm" | grep -c 'retry_join {')" = "3" ]
+}
+
+@test "examples/ha-raft + multi-az: 5 replicas keep the same zone constraint" {
+  cd `chart_dir`
+  local spec=$(multi_az_spec --set server.ha.replicas=5)
+  [ "$(echo "$spec" | yq -r '.topologySpreadConstraints[0].minDomains')" = "3" ]
+  [ "$(echo "$spec" | yq -r '.topologySpreadConstraints[0].whenUnsatisfiable')" = "DoNotSchedule" ]
+  local cm=$(helm template openbao . -n openbao $(api_versions) \
+      -f $(examples_dir)/ha-raft.yaml -f $(examples_dir)/overlays/multi-az.yaml \
+      --set server.ha.replicas=5 \
+      --show-only templates/server-config-configmap.yaml | yq -r '.data["extraconfig-from-values.hcl"]')
+  [ "$(echo "$cm" | grep -c 'retry_join {')" = "5" ]
+}
+
+@test "examples/ha-raft + multi-az: storageClass is passed to the data PVC" {
+  cd `chart_dir`
+  local sc=$(helm template openbao . -n openbao $(api_versions) \
+      -f $(examples_dir)/ha-raft.yaml -f $(examples_dir)/overlays/multi-az.yaml \
+      --set server.dataStorage.storageClass=zonal-ssd \
+      --show-only templates/server-statefulset.yaml |
+      yq -r '.spec.volumeClaimTemplates[] | select(.metadata.name=="data") | .spec.storageClassName')
+  [ "${sc}" = "zonal-ssd" ]
+}
+
 #--------------------------------------------------------------------
 # ha-postgresql.yaml
 

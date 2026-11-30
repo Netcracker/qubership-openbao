@@ -45,6 +45,7 @@ CASES=(
   "ha-raft|ha-raft.yaml|StatefulSet PodDisruptionBudget Role Certificate"
   "ha-raft+monitoring|ha-raft.yaml overlays/monitoring.yaml|ServiceMonitor PrometheusRule"
   "ha-raft+snapshot|ha-raft.yaml overlays/snapshot-s3.yaml|CronJob"
+  "ha-raft+multi-az|ha-raft.yaml overlays/multi-az.yaml|StatefulSet PodDisruptionBudget"
   "ha-postgresql|ha-postgresql.yaml|StatefulSet PodDisruptionBudget"
   "external|external.yaml|ServiceAccount ClusterRoleBinding"
   "openshift|../charts/openbao/values.openshift.yaml ha-raft.yaml overlays/openshift-route.yaml|Route"
@@ -82,6 +83,23 @@ for case in "${CASES[@]}"; do
   fi
   echo "ok   $name"
 done
+
+# Placement checks for the Multi-AZ overlay (render only; the zone-loss test
+# is test/acceptance/server-ha-raft-multi-az.bats).
+maz="$tmp/ha-raft+multi-az.yaml"
+if [[ -f "$maz" ]]; then
+  before=$failed
+  for want in "topologyKey: topology.kubernetes.io/zone" "whenUnsatisfiable: DoNotSchedule" \
+              "minDomains: 3" "topologyKey: kubernetes.io/hostname"; do
+    if ! grep -q "$want" "$maz"; then
+      echo "FAIL ha-raft+multi-az: missing '$want'"; failed=$((failed + 1))
+    fi
+  done
+  if grep -q "whenUnsatisfiable: ScheduleAnyway" "$maz"; then
+    echo "FAIL ha-raft+multi-az: ScheduleAnyway constraint from ha-raft.yaml was not replaced"; failed=$((failed + 1))
+  fi
+  (( failed == before )) && echo "ok   ha-raft+multi-az placement"
+fi
 
 # Negative cases: the chart must refuse these.
 expect_fail() {

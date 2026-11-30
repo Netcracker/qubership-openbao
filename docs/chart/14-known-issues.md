@@ -48,6 +48,7 @@ chart.
 | 27 | Tests | Unit tests use upstream value names (`server.dev.enabled`) | Medium |
 | 28 | Services | `server.service.type` / `clusterIP` documented only in comments | Low |
 | 29 | Modes | Standalone on Raft: legacy `file` volumes need migration; HA move needs `setNodeId` | Medium |
+| 30 | Modes | No zone guarantee in defaults, `prod.yaml` and `ha-raft.yaml` (Multi-AZ overlay added) | Medium |
 
 ---
 
@@ -517,3 +518,26 @@ instead of the `file` backend.
 
 **Suggested fix.** Make `setNodeId` default to `true`, and template the
 Raft path in `server.ha.raft.config` too.
+
+---
+
+## 30. No zone guarantee outside the Multi-AZ overlay
+
+**Evidence.** The default `server.affinity` and the `prod.yaml` /
+`medium.yaml` profiles spread pods only across hosts
+(`kubernetes.io/hostname`). `examples/ha-raft.yaml` adds a zone spread with
+`whenUnsatisfiable: ScheduleAnyway`, which is a preference; its comment used
+to suggest a strict constraint. Different nodes can be in one zone, so these
+configurations may place two or three voters in one availability zone.
+
+**Impact.** Losing that zone loses the Raft quorum. The PodDisruptionBudget
+does not help: it limits voluntary disruptions only.
+
+**Workaround / fix (done).** Use
+[`examples/overlays/multi-az.yaml`](../../examples/overlays/multi-az.yaml)
+(`DoNotSchedule`, `minDomains: 3`, node policies `Honor`) on top of
+`ha-raft.yaml`. Requirements, tested behavior and recovery limitations:
+[09-deployment-modes.md §4.8](09-deployment-modes.md#48-multi-az). The
+render checks are in `test/unit/examples.bats`; the zone-loss test is
+`test/acceptance/server-ha-raft-multi-az.bats`. The chart defaults stay
+host-level so single-zone clusters keep working.

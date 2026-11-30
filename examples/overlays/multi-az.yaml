@@ -1,0 +1,88 @@
+# yaml-language-server: $schema=../../charts/openbao/values.schema.json
+#
+# Overlay: Multi-AZ (one Raft voter per availability zone)
+# ========================================================
+#
+# Apply on top of the HA Raft example:
+#
+#   helm upgrade --install openbao ./charts/openbao -n openbao \
+#     -f examples/ha-raft.yaml \
+#     -f examples/overlays/multi-az.yaml
+#
+# Supported layouts:
+#
+#   | Replicas | Zones | Layout | Survives                                  |
+#   |----------|-------|--------|-------------------------------------------|
+#   | 3        | 3     | 1-1-1  | loss of any one zone (quorum 2 of 3)      |
+#   | 5        | 3     | 2-2-1  | loss of any one zone (quorum 3 of 5)      |
+#   | 5        | 5     | 1x5    | loss of any two zones                     |
+#
+# Fewer eligible zones than `minDomains`: the pods that would break the
+# layout stay Pending ("didn't match pod topology spread constraints")
+# instead of being packed into fewer zones. This is intentional: a cluster
+# with two voters in one zone does not survive the loss of that zone.
+# Do not use this overlay on clusters with fewer than 3 zones.
+#
+# Prerequisites:
+#   * >= 3 zones; every candidate node has the label
+#     topology.kubernetes.io/zone (check: kubectl get nodes -L topology.kubernetes.io/zone);
+#   * >= 1 schedulable node per zone (2 per zone to reschedule after a node
+#     failure inside a zone); the per-host anti-affinity from values.yaml stays;
+#   * a zonal SSD StorageClass with volumeBindingMode: WaitForFirstConsumer
+#     (an Immediate class can provision the volume in the wrong zone);
+#   * auto-unseal through a regional KMS or a multi-zone transit OpenBao, or
+#     an on-call operator for manual Shamir unseal;
+#   * inter-zone round-trip time inside one region (Raft is latency sensitive)
+#     and ports 8200/8201 open between zones.
+#
+# Check the layout after install:
+#   kubectl -n openbao get pods -l component=server -o wide
+#   kubectl get nodes -L topology.kubernetes.io/zone
+#   kubectl -n openbao exec openbao-0 -- bao operator raft list-peers
+#
+# Tested behavior, recovery limitations and the zone-loss procedure:
+# Docs: docs/chart/09-deployment-modes.md#48-multi-az
+
+server:
+  ha:
+    # 3 voters, one per zone. For 5 replicas over 3 zones keep minDomains: 3.
+    replicas: 3
+
+  # Replaces the ScheduleAnyway preference from ha-raft.yaml (lists and
+  # strings are replaced, not merged).
+  #
+  #   maxSkew 1 + DoNotSchedule: zone pod counts differ by at most 1;
+  #   minDomains 3: with fewer than 3 eligible zones the global minimum is 0,
+  #     so a second pod in an already used zone is refused (pod Pending);
+  #   nodeAffinityPolicy/nodeTaintsPolicy Honor: only zones with nodes the
+  #     pod may run on (nodeSelector, affinity, taints) count as eligible.
+  topologySpreadConstraints: |
+    - maxSkew: 1
+      minDomains: 3
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      nodeAffinityPolicy: Honor
+      nodeTaintsPolicy: Honor
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: {{ template "openbao.name" . }}
+          app.kubernetes.io/instance: "{{ .Release.Name }}"
+          component: server
+
+  # server.affinity is not set here: the chart default (required pod
+  # anti-affinity on kubernetes.io/hostname) still keeps one pod per node.
+
+  # Every pod is bound to the zone of its data (and audit) volume after the
+  # first start. Set a zonal class that waits for the first consumer:
+  #
+  #   apiVersion: storage.k8s.io/v1
+  #   kind: StorageClass
+  #   metadata: { name: zonal-ssd }
+  #   provisioner: <csi-driver>
+  #   volumeBindingMode: WaitForFirstConsumer
+  #   allowVolumeExpansion: true
+  #
+  # dataStorage:
+  #   storageClass: zonal-ssd
+  # auditStorage:
+  #   storageClass: zonal-ssd

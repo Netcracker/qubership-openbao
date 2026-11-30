@@ -99,6 +99,18 @@ OpenBao needs exclusive access to its data directory. Keep
 `ReadWriteMany` gives no benefit, and with NFS it can corrupt Raft data
 (BoltDB needs reliable file locking and `fsync`).
 
+### Zonal volumes (Multi-AZ)
+
+Most block storage is zonal: a PVC, once bound, keeps its pod in one zone.
+For HA across zones use a StorageClass with
+`volumeBindingMode: WaitForFirstConsumer`, so each volume is created in the
+zone the scheduler picked for its pod. With `Immediate` binding the volume
+can land in a zone that the topology spread rejects, and the pod stays
+`Pending` with `volume node affinity conflict`. Set the class for both
+`dataStorage` and `auditStorage`. During a zone outage the pod of that zone
+is not moved to another zone. See
+[09-deployment-modes.md §4.8](09-deployment-modes.md#48-multi-az).
+
 ### Examples
 
 Fast storage class:

@@ -10,6 +10,7 @@ describe how to move from one to another.
 - [2. Dev mode](#2-dev-mode)
 - [3. Standalone mode](#3-standalone-mode)
 - [4. HA with integrated Raft](#4-ha-with-integrated-raft)
+  - [4.8 Multi-AZ](#48-multi-az)
 - [5. HA with external storage](#5-ha-with-external-storage)
 - [6. External mode](#6-external-mode)
 - [7. Mode comparison](#7-mode-comparison)
@@ -705,9 +706,14 @@ server:
     limits:   { cpu: 500m, memory: 512Mi }
 
   topologySpreadConstraints:
+    # Strict one-voter-per-zone layout; needs >= 3 zones. Full Multi-AZ
+    # profile and requirements: §4.8 and examples/overlays/multi-az.yaml.
     - maxSkew: 1
+      minDomains: 3
       topologyKey: topology.kubernetes.io/zone
       whenUnsatisfiable: DoNotSchedule
+      nodeAffinityPolicy: Honor
+      nodeTaintsPolicy: Honor
       labelSelector:
         matchLabels:
           app.kubernetes.io/name: openbao
@@ -1001,6 +1007,213 @@ cluster. Practice it before you need it.
   burstable CPU.
 - Manual unseal of every pod after every restart, unless auto-unseal is set.
 - Cannot be combined with dev mode.
+- `examples/ha-raft.yaml` and the `prod.yaml` profile do **not** guarantee
+  surviving the loss of an availability zone. Use the Multi-AZ overlay
+  ([§4.8](#48-multi-az)).
+
+### 4.8 Multi-AZ
+
+A supported profile for surviving the loss of any **one** availability zone
+within a region: the overlay
+[`examples/overlays/multi-az.yaml`](../../examples/overlays/multi-az.yaml) on top of
+[`examples/ha-raft.yaml`](../../examples/ha-raft.yaml).
+
+```bash
+helm upgrade --install openbao ./charts/openbao -n openbao --create-namespace \
+  -f examples/ha-raft.yaml \
+  -f examples/overlays/multi-az.yaml
+```
+
+#### What is and is not Multi-AZ
+
+| Configuration | Zone placement | Survives loss of one zone |
+|---------------|----------------|---------------------------|
+| Chart defaults, `prod.yaml`, `medium.yaml` | Required anti-affinity on `kubernetes.io/hostname` only. Different nodes may be in one zone | **No guarantee** |
+| `examples/ha-raft.yaml` | Zone spread with `ScheduleAnyway`: a preference the scheduler may ignore | **No guarantee**. Works in single-zone clusters |
+| `ha-raft.yaml` + `overlays/multi-az.yaml` | Zone spread with `DoNotSchedule`, `minDomains: 3` | **Yes**, for the layouts below |
+
+The PodDisruptionBudget only limits **voluntary** disruptions (drains,
+evictions). It does not protect against a zone outage.
+
+#### Layout and scheduling requirements
+
+| Replicas (voters) | Eligible zones | Layout | Quorum | Tolerates |
+|-------------------|----------------|--------|--------|-----------|
+| 3 | 3 | 1-1-1 | 2 | Loss of any one zone (tested) |
+| 5 | 3 | 2-2-1 | 3 | Loss of any one zone |
+| 5 | 5 | 1-1-1-1-1 (set `minDomains: 5`) | 3 | Loss of any two zones |
+| 3 | 2 or fewer | 1-1 + **1 Pending** | 2 | Not supported: install stays degraded |
+| 3 | 4 or more | 1-1-1 in 3 of the zones | 2 | Loss of any one zone |
+
+The overlay renders, in addition to the default per-host anti-affinity:
+
+```yaml
+topologySpreadConstraints:
+  - maxSkew: 1
+    minDomains: 3
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    nodeAffinityPolicy: Honor
+    nodeTaintsPolicy: Honor
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: openbao
+        app.kubernetes.io/instance: <release>
+        component: server
+```
+
+- `DoNotSchedule` with `maxSkew: 1` keeps the pod counts per zone within 1.
+- `minDomains: 3` handles **missing zones**. If fewer than 3 zones are
+  eligible, the scheduler treats the global minimum as 0, so a second pod
+  in an already used zone would exceed `maxSkew`. The pod stays `Pending`
+  with `didn't match pod topology spread constraints`. The chart never
+  silently packs the voters into fewer zones.
+- `nodeAffinityPolicy` and `nodeTaintsPolicy: Honor` count only zones with
+  nodes the pod may run on. A zone whose nodes are all tainted, cordoned or
+  excluded by `server.nodeSelector` / `server.affinity` is not eligible.
+- Pod anti-affinity on `kubernetes.io/hostname` (chart default) stays
+  required: never two voters on one node.
+- Kubernetes 1.30+ (the chart's `kubeVersion`) is needed for `minDomains`
+  and the node policies.
+
+Spread is evaluated only when a pod is **scheduled**. Pods already running
+are not moved when zones change. Check the layout after every install,
+node pool change or recovery:
+
+```bash
+kubectl -n openbao get pods -l component=server \
+  -o custom-columns=POD:.metadata.name,NODE:.spec.nodeName
+kubectl get nodes -L topology.kubernetes.io/zone
+```
+
+#### Kubernetes zone labels
+
+- Every node that may run OpenBao must have `topology.kubernetes.io/zone`.
+  Managed clusters (EKS, GKE, AKS, OpenShift on a cloud) set it
+  automatically. On bare metal or vSphere, label the nodes yourself:
+  `kubectl label node <node> topology.kubernetes.io/zone=<zone>`.
+- Nodes **without** the label do not belong to any zone. With the overlay,
+  the scheduler does not place OpenBao pods on them.
+- Do not relabel a node that already runs an OpenBao pod: its volume and
+  the spread calculation still refer to the old zone.
+
+#### Network
+
+- Raft replicates every write to a majority synchronously, and the leader
+  sends heartbeats to every follower. Inter-zone round-trip time adds
+  directly to write latency and leader-election timing.
+- `performance_multiplier = 1` (set in `ha-raft.yaml`) assumes the low
+  latency of zones **in one region** (typically 1–2 ms RTT). Multi-region
+  Raft clusters are not supported by this profile.
+- Measure RTT between zones before going live, for example with
+  `kubectl exec openbao-0 -- ping -c 20 openbao-1.openbao-internal` (if the
+  image has `ping`) or a `netperf` pod pair. If RTT is regularly above
+  ~10 ms, increase `performance_multiplier` and test failover again.
+- Ports `8200` (API, `retry_join`) and `8201` (cluster, Raft) must be open
+  between pods in all zones, including in NetworkPolicies and cloud
+  firewalls / security groups.
+- Clients reach the leader through the `openbao-active` Service (or a
+  standby that forwards). Cross-zone traffic costs apply in most clouds.
+
+#### Zonal volumes and StorageClass
+
+- Most block storage (EBS, GCE PD, Azure Disk, local volumes) is **zonal**.
+  The first pod that binds a PVC fixes its zone for the life of the PVC.
+- Use a StorageClass with `volumeBindingMode: WaitForFirstConsumer`. The
+  volume is provisioned after the pod is scheduled, in the pod's zone. With
+  `Immediate` the volume may be created in another zone than the spread
+  decides, and the pod stays `Pending` (`volume node affinity conflict`).
+- Set `server.dataStorage.storageClass` (and `auditStorage.storageClass`)
+  to that class. Check:
+  `kubectl get storageclass <name> -o jsonpath='{.volumeBindingMode}'`.
+- After the first start, a pod can run only in the zone of its volume.
+  During a zone outage the pod of that zone **is not rescheduled** to
+  another zone. This is intended: the remaining two voters hold the quorum.
+- Regional or replicated volumes (GCE regional PD, Azure ZRS) remove the
+  zone binding, but Raft already replicates the data. They are not needed
+  and add write latency.
+- Keep `persistentVolumeClaimRetentionPolicy` at `Retain` (as in
+  `ha-raft.yaml`) so a zone outage or scale-down never deletes the data.
+
+#### Unseal and KMS dependencies
+
+| Unseal method | Running pods during the outage | A pod that restarts during or after the outage |
+|---------------|--------------------------------|------------------------------------------------|
+| Manual Shamir | Keep working | Stays sealed until an operator unseals it. Keep key holders and the procedure available 24/7 |
+| Cloud KMS (`awskms`, `gcpckms`, `azurekeyvault`) | Keep working | Unseals by itself **if** the KMS endpoint is reachable. Use regional keys and endpoints, never zonal ones |
+| `transit` (another OpenBao) | Keep working | Unseals by itself **if** the transit cluster is available. It must itself be Multi-AZ; otherwise it is the single point of failure |
+
+- With auto-unseal, `updateStrategyType: RollingUpdate` is safe. With
+  manual unseal keep `OnDelete` (as in `ha-raft.yaml`).
+- The KMS credentials (IRSA / Workload Identity / Secret) must not depend
+  on a single zone.
+- See [12-advanced.md §2](12-advanced.md#2-auto-unseal).
+
+#### Tested availability behavior
+
+Tested with [`test/acceptance/server-ha-raft-multi-az.bats`](../../test/acceptance/server-ha-raft-multi-az.bats)
+on kind with three labelled zones of two workers each
+([`test/kind/multi-az.yaml`](../../test/kind/multi-az.yaml)), 3 replicas,
+manual unseal, TLS off. A zone loss is simulated by stopping all node
+containers of the **leader's** zone (the harder case).
+
+| Check | Result expected by the test |
+|-------|-----------------------------|
+| Placement | 3 pods in 3 zones on 3 nodes |
+| Quorum | The 2 remaining voters keep quorum (2 of 3) |
+| Leader | A new leader is elected among the remaining voters; Raft election takes seconds (`performance_multiplier = 1`) |
+| Reads and writes | `kv get` and `kv put` succeed through both remaining pods |
+| `openbao-active` Service | Points to the new leader after the lost pod is marked `NotReady` (node controller `node-monitor-grace-period`, about 40–50 s by default). Until then, clients of `openbao-active` may hit the lost endpoint |
+| Recovery | After the zone returns, the old member starts in the **same zone** on its volume, is unsealed, and rejoins. Autopilot reports 3 healthy voters and the member has the writes made during the outage |
+| Missing zone | With only 2 eligible zones, 2 pods run in 2 zones and the 3rd stays `Pending` with a topology spread event |
+
+Run it yourself:
+
+```bash
+kind create cluster --name openbao-maz --config test/kind/multi-az.yaml
+bats test/acceptance/server-ha-raft-multi-az.bats
+```
+
+Repeat the test on your target platform (real zones, real StorageClass,
+your auto-unseal) before you rely on the profile.
+
+#### Recovery limitations
+
+- **Client failover is not instant.** Raft failover is fast, but Service
+  endpoints follow node status. Clients should retry, and should use the
+  `openbao` Service (any unsealed pod forwards to the leader) if they can
+  tolerate the extra hop.
+- **The lost pod waits for its zone.** Its PVC is bound to that zone; the
+  StatefulSet does not recreate the pod elsewhere. The cluster runs with 2
+  of 3 voters and tolerates **no further failure** until the zone returns.
+- **Long outage: replace the member in another zone** only if a third zone
+  with free nodes exists (for example a 4th zone). Otherwise keep it: the
+  replacement would land in an occupied zone and stay `Pending`.
+
+  ```bash
+  # On the leader: remove the lost peer
+  kubectl -n openbao exec openbao-0 -- bao operator raft remove-peer openbao-2
+  # Delete its PVC and the stuck pod; the StatefulSet recreates both
+  kubectl -n openbao delete pvc data-openbao-2 audit-openbao-2 --wait=false
+  kubectl -n openbao delete pod openbao-2 --force --grace-period=0
+  # The new pod joins through retry_join; unseal it if needed
+  ```
+
+  Do this only after the lost node is confirmed down or fenced. The old
+  member must never return with its old data under the same node ID.
+- **Autopilot dead-server cleanup.** The chart does not enable it. If you
+  enable it, set `min_quorum` to the number of voters (3 or 5) so an outage
+  never shrinks the voter set.
+- **Losing two zones out of three** loses quorum. Writes and reads stop.
+  Recovery is the manual `peers.json` procedure or a snapshot restore
+  ([§4.6 Losing quorum](#losing-quorum)). Keep scheduled snapshots
+  ([overlays/snapshot-s3.yaml](../../examples/overlays/snapshot-s3.yaml))
+  in storage outside the cluster's zones.
+- **Rescheduling after node loss inside a zone** needs a second node in that
+  zone. With one node per zone, a node failure behaves like a zone failure.
+  Local volumes (local-path, LVM) cannot move between nodes at all.
+- **Manual unseal** makes every restart during the outage a manual step.
+  Use auto-unseal for unattended recovery.
 
 ---
 

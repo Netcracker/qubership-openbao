@@ -1,0 +1,29 @@
+# kind cluster with three labelled availability zones, two workers each.
+# Used by test/acceptance/server-ha-raft-multi-az.bats:
+#
+#   kind create cluster --name openbao-maz --config test/kind/multi-az.yaml
+#
+# kind provisions volumes with local-path (WaitForFirstConsumer), so a PV is
+# bound to the node of its first pod, i.e. it is "zonal" like a cloud disk.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+- role: worker
+  labels:
+    topology.kubernetes.io/zone: az-a
+- role: worker
+  labels:
+    topology.kubernetes.io/zone: az-a
+- role: worker
+  labels:
+    topology.kubernetes.io/zone: az-b
+- role: worker
+  labels:
+    topology.kubernetes.io/zone: az-b
+- role: worker
+  labels:
+    topology.kubernetes.io/zone: az-c
+- role: worker
+  labels:
+    topology.kubernetes.io/zone: az-c

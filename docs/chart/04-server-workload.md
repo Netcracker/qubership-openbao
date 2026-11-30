@@ -636,12 +636,22 @@ server:
 
 ### Zones
 
+Two levels of zone placement:
+
+| Goal | `whenUnsatisfiable` | Where |
+|------|---------------------|-------|
+| Prefer spreading, keep working in one zone | `ScheduleAnyway` | [`examples/ha-raft.yaml`](../../examples/ha-raft.yaml) |
+| Survive the loss of one zone (one voter per zone) | `DoNotSchedule` + `minDomains` | [`examples/overlays/multi-az.yaml`](../../examples/overlays/multi-az.yaml) |
+
 ```yaml
 server:
   topologySpreadConstraints:
     - maxSkew: 1
+      minDomains: 3          # with fewer eligible zones extra pods stay Pending
       topologyKey: topology.kubernetes.io/zone
       whenUnsatisfiable: DoNotSchedule
+      nodeAffinityPolicy: Honor
+      nodeTaintsPolicy: Honor
       labelSelector:
         matchLabels:
           app.kubernetes.io/name: openbao
@@ -651,6 +661,11 @@ server:
 
 The YAML form is not templated. Write the release name literally, or use the
 string form with `{{ .Release.Name }}`.
+
+Without `minDomains`, `DoNotSchedule` on a cluster with only two zones still
+places the third pod (skew 2-1 is allowed), so two voters share a zone.
+Storage class, unseal and network requirements, and the tested zone-loss
+behavior: [09-deployment-modes.md §4.8](09-deployment-modes.md#48-multi-az).
 
 ### Dedicated nodes
 

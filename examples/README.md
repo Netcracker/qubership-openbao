@@ -28,6 +28,17 @@ Add after a base file with another `-f`. Later files win.
 | [`overlays/monitoring.yaml`](overlays/monitoring.yaml) | ServiceMonitor, PrometheusRule with alerts, Grafana dashboard | `ha-raft.yaml`, `ha-postgresql.yaml` (their configs enable telemetry) |
 | [`overlays/snapshot-s3.yaml`](overlays/snapshot-s3.yaml) | Snapshot agent CronJob to S3 | `ha-raft.yaml`, `standalone.yaml` (Raft storage only) |
 | [`overlays/openshift-route.yaml`](overlays/openshift-route.yaml) | Passthrough Route, OpenShift settings | `charts/openbao/values.openshift.yaml` + a base file |
+| [`overlays/multi-az.yaml`](overlays/multi-az.yaml) | Strict one-voter-per-zone layout (`DoNotSchedule`, `minDomains: 3`), survives loss of one AZ | `ha-raft.yaml`; needs >= 3 zones, `WaitForFirstConsumer` StorageClass ([docs](../docs/chart/09-deployment-modes.md#48-multi-az)) |
+
+`ha-raft.yaml` alone only *prefers* spreading across zones
+(`ScheduleAnyway`) and works in a single zone. Add `overlays/multi-az.yaml`
+when the cluster must survive the loss of an availability zone:
+
+```bash
+helm upgrade --install openbao ./charts/openbao -n openbao --create-namespace \
+  -f examples/ha-raft.yaml \
+  -f examples/overlays/multi-az.yaml
+```
 
 ```bash
 helm upgrade --install openbao ./charts/openbao -n openbao --create-namespace \

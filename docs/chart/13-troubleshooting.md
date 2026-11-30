@@ -67,7 +67,8 @@ The render succeeded, but the Kubernetes API rejects an object.
 |--------------------|-------|-----|
 | `Pending`, `0/N nodes are available: N node(s) didn't match pod anti-affinity rules` | Default **required** anti-affinity, fewer nodes than replicas | Add nodes, or use preferred anti-affinity ([04 §12](04-server-workload.md#12-scheduling)) |
 | `Pending`, `pod has unbound immediate PersistentVolumeClaims` | No default StorageClass, or the class cannot provision | `kubectl get sc`; set `server.dataStorage.storageClass` |
-| `Pending`, `volume node affinity conflict` | Zonal volume, pod rescheduled to another zone | Use topology-aware storage classes; keep the pod in the volume's zone |
+| `Pending`, `volume node affinity conflict` | Zonal volume, pod rescheduled to another zone | Use a `WaitForFirstConsumer` storage class; keep the pod in the volume's zone ([09 §4.8](09-deployment-modes.md#48-multi-az)) |
+| `Pending`, `N node(s) didn't match pod topology spread constraints` | Multi-AZ overlay (`DoNotSchedule`, `minDomains: 3`) with fewer than 3 eligible zones: nodes without `topology.kubernetes.io/zone`, a zone fully cordoned/tainted, or excluded by `nodeSelector` | Intended: the chart does not pack voters into fewer zones. Add nodes in the missing zone, or drop the overlay on single-zone clusters ([09 §4.8](09-deployment-modes.md#48-multi-az)) |
 | `ContainerCreating`, `secret "<fullname>-tls" not found` | Certificate not issued yet, issuer missing, or `existingSecret` missing | `kubectl describe certificate <fullname>-tls`; create the issuer or Secret |
 | `ContainerCreating`, `configmap "<name>" not found` | `extraVolumes` / `volumes` reference a missing ConfigMap | Create it |
 | `CreateContainerConfigError`, `secret "<name>" not found` or `key ... not found` | `extraSecretEnvironmentVars` reference | Create the Secret with the right key |
@@ -133,6 +134,8 @@ kubectl -n openbao exec openbao-0 -- bao status
 | Logs `pods "openbao-0" is forbidden: User "system:serviceaccount:..." cannot patch resource "pods"` | `serviceDiscovery.enabled: false` or a custom ServiceAccount without the Role | Enable it, or bind the Role yourself |
 | Leader changes very often | Slow disks, CPU throttling, or network latency | SSD storage, CPU limits equal to requests or no CPU limit, `performance_multiplier` |
 | Node drain blocked | PDB `maxUnavailable` computed as `0` (1 or 2 replicas) | Set `server.ha.disruptionBudget.maxUnavailable: 1` |
+| After a zone outage, one pod stays `Terminating` / `Pending` | Its zonal volume is in the lost zone; the cluster runs on 2 of 3 voters | Wait for the zone, or replace the member ([09 §4.8 Recovery limitations](09-deployment-modes.md#recovery-limitations)) |
+| Writes fail for ~1 minute after a zone outage, then recover | Raft elected a new leader, but `openbao-active` still lists the lost pod until its node is `NotReady` | Expected; clients should retry ([09 §4.8](09-deployment-modes.md#tested-availability-behavior)) |
 | PDB allows more disruptions than expected | `maxUnavailable: 0` is treated as unset | Use the computed value or an explicit `1` |
 
 ---

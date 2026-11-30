@@ -17,6 +17,9 @@
 #   * cert-manager;
 #   * a StorageClass backed by SSDs (Raft is latency sensitive).
 #
+# Zones: replicas are spread across zones on a best-effort basis only. For a
+# validated Multi-AZ layout add examples/overlays/multi-az.yaml.
+#
 # Install:
 #   helm upgrade --install openbao ./charts/openbao \
 #     -n openbao --create-namespace -f examples/ha-raft.yaml
@@ -170,8 +173,12 @@ server:
       cpu: 500m
       memory: 512Mi
 
-  # Spread replicas across zones in addition to the default per-node
-  # anti-affinity. Remove on single-zone clusters (DoNotSchedule would block).
+  # Prefer spreading replicas across zones, in addition to the default
+  # per-node anti-affinity. ScheduleAnyway is only a preference: the scheduler
+  # may still put two or three voters into one zone, so this example does NOT
+  # guarantee surviving the loss of a zone. It stays usable on single-zone
+  # clusters. For a strict one-voter-per-zone layout add
+  # examples/overlays/multi-az.yaml.
   topologySpreadConstraints: |
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone
