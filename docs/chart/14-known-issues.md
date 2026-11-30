@@ -49,6 +49,7 @@ chart.
 | 28 | Services | `server.service.type` / `clusterIP` documented only in comments | Low |
 | 29 | Modes | Standalone on Raft: legacy `file` volumes need migration; HA move needs `setNodeId` | Medium |
 | 30 | Modes | No zone guarantee in defaults, `prod.yaml` and `ha-raft.yaml` (Multi-AZ overlay added) | Medium |
+| 31 | Modes | Multi-Region is not supported: no cross-region topology, replication or tested recovery | High |
 
 ---
 
@@ -541,3 +542,33 @@ does not help: it limits voluntary disruptions only.
 render checks are in `test/unit/examples.bats`; the zone-loss test is
 `test/acceptance/server-ha-raft-multi-az.bats`. The chart defaults stay
 host-level so single-zone clusters keep working.
+
+---
+
+## 31. Multi-Region is not supported
+
+**Evidence.** The chart renders a single StatefulSet with cluster-local
+Services, Raft `retry_join` addresses and TLS SANs. It provides no
+second-region topology, endpoint cutover or fencing, and no restore Job. The
+snapshot agent only uploads to S3, and `test/acceptance/snapshot.bats` tests
+the upload only. OpenBao itself has no replication between independent
+clusters: the upstream requests for
+[DR replication](https://github.com/openbao/openbao/issues/38) and
+[cross-cluster namespace replication](https://github.com/openbao/openbao/issues/4031)
+are open. The Multi-AZ profile (#30) covers zones within one region only.
+
+**Impact.** Losing the region loses the service. Recovery in another region
+is a manual snapshot restore with data loss since the last snapshot and an
+unmeasured RPO/RTO. Do not describe the distribution as Multi-Region
+capable.
+
+**Workaround.** Replicate the snapshot bucket to another region, keep the
+unseal keys or KMS key reachable from there, and follow the manual recovery
+notes in
+[09-deployment-modes.md §4.9](09-deployment-modes.md#49-multi-region-not-supported).
+Test the procedure yourself.
+
+**Suggested fix.** Define and implement a supported approach (off-region
+snapshot recovery or externally replicated storage), with runbooks and a
+region-loss test. Tracked in
+[qubership-openbao#13](https://github.com/Netcracker/qubership-openbao/issues/13).

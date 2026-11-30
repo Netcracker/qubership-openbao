@@ -11,6 +11,7 @@ describe how to move from one to another.
 - [3. Standalone mode](#3-standalone-mode)
 - [4. HA with integrated Raft](#4-ha-with-integrated-raft)
   - [4.8 Multi-AZ](#48-multi-az)
+  - [4.9 Multi-Region (not supported)](#49-multi-region-not-supported)
 - [5. HA with external storage](#5-ha-with-external-storage)
 - [6. External mode](#6-external-mode)
 - [7. Mode comparison](#7-mode-comparison)
@@ -1104,7 +1105,8 @@ kubectl get nodes -L topology.kubernetes.io/zone
   directly to write latency and leader-election timing.
 - `performance_multiplier = 1` (set in `ha-raft.yaml`) assumes the low
   latency of zones **in one region** (typically 1–2 ms RTT). Multi-region
-  Raft clusters are not supported by this profile.
+  Raft clusters are not supported
+  ([§4.9](#49-multi-region-not-supported)).
 - Measure RTT between zones before going live, for example with
   `kubectl exec openbao-0 -- ping -c 20 openbao-1.openbao-internal` (if the
   image has `ping`) or a `netperf` pod pair. If RTT is regularly above
@@ -1214,6 +1216,46 @@ your auto-unseal) before you rely on the profile.
   Local volumes (local-path, LVM) cannot move between nodes at all.
 - **Manual unseal** makes every restart during the outage a manual step.
   Use auto-unseal for unattended recovery.
+
+### 4.9 Multi-Region (not supported)
+
+The chart and this distribution **do not support Multi-Region
+deployments**. No supported topology, replication, failover or recovery
+workflow exists across regions, and no RPO/RTO is defined for a region
+loss. The Multi-AZ profile ([§4.8](#48-multi-az)) covers the loss of zones
+**within one region** only. Do not treat it as a Multi-Region guarantee.
+
+What is not provided:
+
+| Capability | Status |
+|------------|--------|
+| One Raft cluster stretched across regions | Not supported. The chart renders a single StatefulSet with cluster-local Services, `retry_join` addresses and TLS SANs. Port `8201` is not exposed through Ingress, Route or Gateway. Inter-region latency is outside the tested `performance_multiplier = 1` range |
+| Replication between independent regional clusters (DR or performance replication) | Not available in OpenBao. Upstream requests are still open: [DR replication](https://github.com/openbao/openbao/issues/38) and [cross-cluster namespace replication](https://github.com/openbao/openbao/issues/4031) |
+| Active-active (reads/writes served in several regions) | Not supported |
+| Second-region topology, endpoint cutover, fencing, failback | Not provided; no overlay, runbook or test |
+| Regional recovery from snapshots | Not automated or tested. The snapshot agent only uploads snapshots to S3 ([11-backup-snapshot-agent.md](11-backup-snapshot-agent.md)). There is no restore Job, and `test/acceptance/snapshot.bats` checks the upload only |
+
+What you can do yourself, **at your own risk and without a support
+guarantee**:
+
+- Keep scheduled snapshots
+  ([overlays/snapshot-s3.yaml](../../examples/overlays/snapshot-s3.yaml))
+  in a bucket that is replicated to another region or account.
+- Keep the unseal material available outside the primary region: Shamir key
+  holders, or a KMS key and credentials (for auto-unseal) that the recovery
+  region can reach.
+- Recover manually into a new cluster with `bao operator raft snapshot
+  restore -force` ([§4.6](#46-operations),
+  [11-backup-snapshot-agent.md](11-backup-snapshot-agent.md)). Writes made
+  after the last snapshot are lost. Auth methods bound to the old cluster
+  (for example `auth/kubernetes` config) must be reconfigured.
+- Fence the old region (scale it to 0 or seal it) before clients move.
+  Never run two restored clusters as active at the same time.
+
+Test this procedure on your platform and measure your own RPO/RTO before
+you rely on it. The work towards a supported approach is tracked in
+[qubership-openbao#13](https://github.com/Netcracker/qubership-openbao/issues/13).
+See also [14-known-issues.md #31](14-known-issues.md#31-multi-region-is-not-supported).
 
 ---
 
