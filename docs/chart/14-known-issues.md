@@ -35,7 +35,7 @@ chart.
 | 14 | NetworkPolicy | No `metadata.namespace` | Medium |
 | 15 | Route | `server-route.yaml` uses `.mode` without computing it | Medium |
 | 16 | Monitoring | Grafana `extraLabel` (values) vs `extraLabels` (template) | Low |
-| 17 | Values | `extraObjects` declared but never rendered | Medium |
+| 17 | Values | `extraObjects` declared but never rendered (**fixed**) | — |
 | 18 | Values | Undeclared values used by templates | Low |
 | 19 | Annotations | Different checksum annotation keys on pod and ConfigMap | Low |
 | 20 | Schema | TLS source requirements checked even when TLS is off | Low |
@@ -325,19 +325,12 @@ for compatibility).
 
 ---
 
-## 17. `extraObjects` not rendered
+## 17. `extraObjects` not rendered (fixed)
 
-**Evidence.** Declared in `values.yaml`, the schema and the README, with
-examples. No template renders it (upstream has `extra-objects.yaml`).
-
-**Suggested fix.** Add the template:
-
-```gotemplate
-{{- range .Values.extraObjects }}
----
-{{ tpl (ternary . (toYaml .) (typeIs "string" .)) $ }}
-{{- end }}
-```
+**Status.** Fixed. `templates/extra-objects.yaml` is restored from upstream
+(it had been moved to `not-relevant/`). Each item of `extraObjects` is
+rendered through `tpl`, either as a YAML object or as a string, so
+`{{ .Release.Name }}` and chart helpers can be used inside it.
 
 ---
 

@@ -45,21 +45,48 @@ flowchart LR
   graf -- queries --> prom
 ```
 
-Three pieces must be in place, and the chart provides only two of them:
+Three pieces must be in place:
 
 | Piece | Who provides it |
 |-------|-----------------|
-| OpenBao exposes Prometheus metrics | **You**, in the HCL config ([§2](#2-enable-telemetry-in-openbao)) |
-| Prometheus discovers the endpoint | The chart: `ServiceMonitor` ([§3](#3-servicemonitor)) |
+| OpenBao exposes Prometheus metrics | The chart, **on by default** in the default configs (`serverTelemetry.metrics`, [§2](#2-enable-telemetry-in-openbao)). With a custom config: **you** |
+| Prometheus discovers the endpoint | The chart: `ServiceMonitor` ([§3](#3-servicemonitor)), off by default |
 | Prometheus Operator installed, and it selects the `ServiceMonitor` | **You**: the operator and a matching `serviceMonitorSelector` |
 
 ---
 
 ## 2. Enable telemetry in OpenBao
 
-The default configs contain the telemetry blocks only as comments. Add two
-stanzas to the config of your mode (`server.standalone.config` or
-`server.ha.raft.config`):
+### 2.1 Default configs: `serverTelemetry.metrics`
+
+The default configs (`server.standalone.config`, used by standalone and dev
+mode, `server.ha.raft.config` and `server.ha.config`) render the telemetry
+blocks from these values:
+
+| Key | Type | Default | Effect |
+|-----|------|---------|--------|
+| `serverTelemetry.metrics.enabled` | bool | `true` | Render both blocks below. `false` removes them |
+| `serverTelemetry.metrics.unauthenticatedAccess` | bool | `true` | Render `listener "tcp" { telemetry { unauthenticated_metrics_access = "true" } }` |
+| `serverTelemetry.metrics.prometheusRetentionTime` | string | `30s` | `prometheus_retention_time` in the top-level `telemetry` block |
+| `serverTelemetry.metrics.disableHostname` | bool | `true` | `disable_hostname` in the top-level `telemetry` block |
+
+So with the defaults, `/v1/sys/metrics?format=prometheus` answers without a
+token on port 8200, and enabling the ServiceMonitor is enough to start
+scraping.
+
+> **Security.** Unauthenticated metrics are readable by anyone who can reach
+> port 8200. Metrics contain no secrets, but they reveal mount paths, policy
+> names, token and lease counts. Restrict access with `server.networkPolicy`,
+> or set `unauthenticatedAccess: false` and scrape with a token
+> ([§3.4](#34-authenticated-scraping)).
+
+The pods run with `updateStrategy: OnDelete`, so after an upgrade that
+changes these values the new config applies only after a pod restart.
+
+### 2.2 Custom configs
+
+If you set your own `server.*.config`, the values above have no effect. Add
+the two stanzas yourself:
 
 ```hcl
 listener "tcp" {
@@ -235,33 +262,46 @@ add to it.
 
 ### 3.6 Scraping all HA nodes
 
-Add an extra ServiceMonitor yourself. The chart's `extraObjects` value is
-not rendered by any template (see [14-known-issues.md](14-known-issues.md)),
-so apply it separately:
+Add a second ServiceMonitor for the headless `<fullname>-internal` Service
+through `extraObjects`. Items are rendered with `tpl`, so chart helpers and
+`.Release` work inside them:
 
 ```yaml
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: openbao-all-nodes
-  namespace: openbao
-  labels:
-    release: prometheus
-spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: openbao
-      openbao-internal: "true"
-  endpoints:
-    - port: http                 # "https" when TLS is on
-      path: /v1/sys/metrics
-      params:
-        format: [prometheus]
-      interval: 30s
-      relabelings:
-        - sourceLabels: [__meta_kubernetes_pod_name]
-          targetLabel: pod
+extraObjects:
+  - |
+    apiVersion: monitoring.coreos.com/v1
+    kind: ServiceMonitor
+    metadata:
+      name: {{ include "openbao.fullname" . }}-all-nodes
+      namespace: {{ include "openbao.namespace" . }}
+      labels:
+        release: prometheus
+    spec:
+      selector:
+        matchLabels:
+          app.kubernetes.io/instance: {{ .Release.Name }}
+          openbao-internal: "true"
+      endpoints:
+        - port: {{ include "openbao.scheme" . }}
+          scheme: {{ include "openbao.scheme" . }}
+          path: /v1/sys/metrics
+          params:
+            format: [prometheus]
+          interval: 30s
+          relabelings:
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              targetLabel: pod
+      namespaceSelector:
+        matchNames:
+          - {{ include "openbao.namespace" . }}
 ```
+
+With TLS on, `port` and `scheme` both become `https`; also add a
+`tlsConfig` like the one the chart renders for the main ServiceMonitor
+([§3.3](#33-tls-scraping)). Without an explicit `scheme`, Prometheus
+Operator scrapes over plain HTTP. The targets get the job
+`<fullname>-internal`; pick it in the dashboard `Job` variable to see every
+node. You can also apply the same manifest separately with `kubectl apply`.
 
 Sealed standbys are scraped too and may report errors. That is useful for
 alerting on sealed nodes.
@@ -370,7 +410,19 @@ is scraped ([§3.2](#32-what-it-selects)).
 The chart ships one dashboard, `grafana/dashboards/dashboard.json`, based on
 [Grafana dashboard 23725](https://grafana.com/grafana/dashboards/23725-openbao).
 The ConfigMap is named `<fullname>-dashboard` and has the key
-`dashboard.json`.
+`dashboard.json`. The file is kept in sync with the upstream chart.
+
+Dashboard variables:
+
+| Variable | Source | Purpose |
+|----------|--------|---------|
+| `datasource` | Prometheus data sources | Data source to query |
+| `namespace` | `label_values(vault_core_active, namespace)` | Namespace of the OpenBao release. Keeps installations in different namespaces apart |
+| `job` | `label_values(vault_core_active{namespace="$namespace"}, job)` | Scrape job: `<fullname>-active` (HA), `<fullname>-internal` (standalone or the all-nodes ServiceMonitor) |
+| `mountpoint` | `vault_secret_kv_count` | KV mounts for the path panels |
+| `metrics_prefix` | text box, default `vault` | Change only if `metrics_prefix` is set in the `telemetry` stanza |
+
+All panel queries filter on both `namespace` and `job`.
 
 ### 5.2 Loading the dashboard
 

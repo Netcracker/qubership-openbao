@@ -59,6 +59,8 @@ the most commonly used parameters.
 | `ui.enabled` | Enable the OpenBao web UI service | `false` |
 | `ui.serviceType` | UI Service type (ClusterIP/NodePort/LoadBalancer) | `"ClusterIP"` |
 | `ui.externalPort` | UI Service port | `8200` |
+| `serverTelemetry.metrics.enabled` | Expose Prometheus metrics (`telemetry {}`) in the default server configs | `true` |
+| `serverTelemetry.metrics.unauthenticatedAccess` | Allow `/v1/sys/metrics` without a token | `true` |
 | `serverTelemetry.serviceMonitor.enabled` | Create a Prometheus ServiceMonitor | `false` |
 | `serverTelemetry.prometheusRules.enabled` | Create PrometheusRule alerts | `false` |
 | `serverTelemetry.grafanaDashboard.enabled` | Create the Grafana dashboard ConfigMap | `false` |

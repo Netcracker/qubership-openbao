@@ -858,6 +858,23 @@
                         }
                     }
                 },
+                "metrics": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "unauthenticatedAccess": {
+                            "type": "boolean"
+                        },
+                        "prometheusRetentionTime": {
+                            "type": "string"
+                        },
+                        "disableHostname": {
+                            "type": "boolean"
+                        }
+                    }
+                },
                 "prometheusRules": {
                     "type": "object",
                     "properties": {

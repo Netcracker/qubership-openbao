@@ -420,8 +420,9 @@ storage "raft" {
 }
 ```
 
-The default config contains commented-out examples for a `gcpckms` seal and
-a `telemetry` block.
+The default config contains a commented-out example for a `gcpckms` seal and
+renders the `telemetry` blocks from `serverTelemetry.metrics` (on by default,
+see [10-observability.md §2](10-observability.md#2-enable-telemetry-in-openbao)).
 
 Environment added by the StatefulSet:
 

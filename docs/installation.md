@@ -218,12 +218,13 @@ service type is controlled by `ui.serviceType` (`ClusterIP`, `NodePort` or
 
 ## Monitoring
 
-Metrics integration is disabled by default. When
-`serverTelemetry.serviceMonitor.enabled: true`, the chart creates a
-`ServiceMonitor` (and, optionally, `PrometheusRule` alerts and a Grafana
-dashboard) for the Prometheus Operator. The OpenBao `telemetry{}` stanza must be
-present in the listener config for metrics to be exposed; see the commented
-examples in `values.yaml`.
+The default server configs expose Prometheus metrics on `/v1/sys/metrics`
+without a token (`serverTelemetry.metrics`, enabled by default). Scraping is
+disabled by default. When `serverTelemetry.serviceMonitor.enabled: true`, the
+chart creates a `ServiceMonitor` (and, optionally, `PrometheusRule` alerts and
+a Grafana dashboard) for the Prometheus Operator. A custom `server.*.config`
+must contain the `telemetry {}` blocks itself; see
+`docs/chart/10-observability.md`.
 
 ## PodDisruptionBudget Configuration
 

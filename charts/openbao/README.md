@@ -221,6 +221,10 @@ Kubernetes: `>= 1.30.0-0`
 | serverTelemetry.grafanaDashboard.extraAnnotations | object | `{}` |  |
 | serverTelemetry.grafanaDashboard.extraLabel | object | `{}` |  |
 | serverTelemetry.grafanaDashboard.namespace | string | `""` |  |
+| serverTelemetry.metrics.disableHostname | bool | `true` | Drop the host name prefix from metric names, so all pods report the same names. |
+| serverTelemetry.metrics.enabled | bool | `true` | Expose Prometheus metrics in the default server configs. |
+| serverTelemetry.metrics.prometheusRetentionTime | string | `"30s"` | How long metrics are kept for the Prometheus endpoint. Must be larger than serviceMonitor.interval. |
+| serverTelemetry.metrics.unauthenticatedAccess | bool | `true` | Allow reading /v1/sys/metrics without a token. |
 | serverTelemetry.prometheusRules.enabled | bool | `false` |  |
 | serverTelemetry.prometheusRules.rules | list | `[]` |  |
 | serverTelemetry.prometheusRules.selectors | object | `{}` |  |

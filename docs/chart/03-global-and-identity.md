@@ -355,8 +355,9 @@ serverTelemetry:
         labels: { severity: critical }
 ```
 
-The Prometheus Operator CRDs must exist before you install. The server also
-needs a `telemetry {}` stanza in its HCL. See [10-observability.md](10-observability.md).
+The Prometheus Operator CRDs must exist before you install. The default
+server configs already expose metrics (`serverTelemetry.metrics`); a custom
+config needs its own `telemetry {}` stanza. See [10-observability.md](10-observability.md).
 
 ---
 

@@ -856,10 +856,12 @@ server:
         tls_cipher_suites = "{{ .Values.server.tls.tlsCipherSuites }}"
         {{- end }}
         {{- end }}
-        # Enable unauthenticated metrics access (necessary for Prometheus Operator)
-        #telemetry {
-        #  unauthenticated_metrics_access = "true"
-        #}
+        {{- if and .Values.serverTelemetry.metrics.enabled .Values.serverTelemetry.metrics.unauthenticatedAccess }}
+        # Unauthenticated metrics access (serverTelemetry.metrics.unauthenticatedAccess)
+        telemetry {
+          unauthenticated_metrics_access = "true"
+        }
+        {{- end }}
       }
 
       # Single-node integrated storage (Raft). node_id is taken from the
@@ -878,12 +880,14 @@ server:
       #   key_ring    = "openbao-helm-unseal-kr"
       #   crypto_key  = "openbao-helm-unseal-key"
       #}
+      {{- if .Values.serverTelemetry.metrics.enabled }}
 
-      # Example configuration for enabling Prometheus metrics in your config.
-      #telemetry {
-      #  prometheus_retention_time = "30s"
-      #  disable_hostname = true
-      #}
+      # Prometheus metrics on /v1/sys/metrics (serverTelemetry.metrics)
+      telemetry {
+        prometheus_retention_time = "{{ .Values.serverTelemetry.metrics.prometheusRetentionTime }}"
+        disable_hostname = {{ .Values.serverTelemetry.metrics.disableHostname }}
+      }
+      {{- end }}
 
   # Run OpenBao in "HA" mode. There are no storage requirements unless the audit log
   # persistence is required.  In HA mode OpenBao will configure itself to use Consul
@@ -943,10 +947,12 @@ server:
           tls_cipher_suites = "{{ .Values.server.tls.tlsCipherSuites }}"
           {{- end }}
           {{- end }}
-          # Enable unauthenticated metrics access (necessary for Prometheus Operator)
-          #telemetry {
-          #  unauthenticated_metrics_access = "true"
-          #}
+          {{- if and .Values.serverTelemetry.metrics.enabled .Values.serverTelemetry.metrics.unauthenticatedAccess }}
+          # Unauthenticated metrics access (serverTelemetry.metrics.unauthenticatedAccess)
+          telemetry {
+            unauthenticated_metrics_access = "true"
+          }
+          {{- end }}
         }
         storage "raft" {
           path = "/openbao/data"
@@ -962,6 +968,14 @@ server:
         }
 
         service_registration "kubernetes" {}
+        {{- if .Values.serverTelemetry.metrics.enabled }}
+
+        # Prometheus metrics on /v1/sys/metrics (serverTelemetry.metrics)
+        telemetry {
+          prometheus_retention_time = "{{ .Values.serverTelemetry.metrics.prometheusRetentionTime }}"
+          disable_hostname = {{ .Values.serverTelemetry.metrics.disableHostname }}
+        }
+        {{- end }}
 
     # config is a raw string of default configuration when using a Stateful
     # deployment. Default is to use a Consul for its HA storage backend.
@@ -989,6 +1003,12 @@ server:
         tls_cipher_suites = "{{ .Values.server.tls.tlsCipherSuites }}"
         {{- end }}
         {{- end }}
+        {{- if and .Values.serverTelemetry.metrics.enabled .Values.serverTelemetry.metrics.unauthenticatedAccess }}
+        # Unauthenticated metrics access (serverTelemetry.metrics.unauthenticatedAccess)
+        telemetry {
+          unauthenticated_metrics_access = "true"
+        }
+        {{- end }}
       }
       storage "consul" {
         path = "openbao"
@@ -1006,14 +1026,14 @@ server:
       #   key_ring    = "openbao-helm-unseal-kr"
       #   crypto_key  = "openbao-helm-unseal-key"
       #}
+      {{- if .Values.serverTelemetry.metrics.enabled }}
 
-      # Example configuration for enabling Prometheus metrics.
-      # If you are using Prometheus Operator you can enable a ServiceMonitor resource below.
-      # You may wish to enable unauthenticated metrics in the listener block above.
-      #telemetry {
-      #  prometheus_retention_time = "30s"
-      #  disable_hostname = true
-      #}
+      # Prometheus metrics on /v1/sys/metrics (serverTelemetry.metrics)
+      telemetry {
+        prometheus_retention_time = "{{ .Values.serverTelemetry.metrics.prometheusRetentionTime }}"
+        disable_hostname = {{ .Values.serverTelemetry.metrics.disableHostname }}
+      }
+      {{- end }}
 
     # A disruption budget limits the number of pods of a replicated application
     # that are down simultaneously from voluntary disruptions
@@ -1144,23 +1164,33 @@ ui:
 # https://openbao.org/docs/configuration/telemetry
 # https://openbao.org/docs/internals/telemetry
 serverTelemetry:
-  # Enable support for the Prometheus Operator. If authorization is not required for
-  # OpenBao's metrics endpoint, the following OpenBao server `telemetry{}` config must be included
-  # in the `listener "tcp"{}` stanza
+  # Prometheus metrics endpoint of the OpenBao server (/v1/sys/metrics).
+  # Read by the DEFAULT server configs (server.standalone.config,
+  # server.ha.config, server.ha.raft.config; dev mode uses the standalone
+  # config). They render:
+  #  listener "tcp" { telemetry { unauthenticated_metrics_access = "true" } }
   #  telemetry {
-  #    unauthenticated_metrics_access = "true"
+  #    prometheus_retention_time = "<prometheusRetentionTime>"
+  #    disable_hostname = <disableHostname>
   #  }
-  #
-  # See the `standalone.config` for a more complete example of this.
-  #
-  # In addition, a top level `telemetry{}` stanza must also be included in the OpenBao configuration:
-  #
-  # example:
-  #  telemetry {
-  #    prometheus_retention_time = "30s"
-  #    disable_hostname = true
-  #  }
-  #
+  # A custom `config` ignores these values: add the blocks yourself.
+  # Exposing metrics does not need the Prometheus Operator; scraping them with
+  # the ServiceMonitor below does.
+  metrics:
+    # -- Expose Prometheus metrics in the default server configs.
+    enabled: true
+    # -- Allow reading /v1/sys/metrics without a token. Required for the
+    # ServiceMonitor unless serviceMonitor.authorization provides a token.
+    # Metrics are then readable by anyone who can reach port 8200; restrict it
+    # with server.networkPolicy or set this to false.
+    unauthenticatedAccess: true
+    # -- How long metrics are kept for the Prometheus endpoint. Must be larger
+    # than serviceMonitor.interval.
+    prometheusRetentionTime: 30s
+    # -- Drop the host name prefix from metric names, so all pods report the
+    # same names (needed by the Grafana dashboard and the example alerts).
+    disableHostname: true
+
   # Configuration for monitoring the OpenBao server.
   serviceMonitor:
     # The Prometheus operator *must* be installed before enabling this feature,
